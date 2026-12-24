@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chaino Web IDE v0.7.1</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231e293b'/><path d='M8 10h16v4H12v4h10v4H8z' fill='%2338bdf8'/></svg>">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header id="toolbar" role="toolbar" aria-label="Toolbar" data-ko-aria-label="도구 모음">
+  <div class="brand">
+    <span class="brand-logo">⚡</span>
+    <span class="brand-name">chaino Web IDE</span>
+    <span class="brand-badge">v0.7.1</span>
+    <div class="languages" role="group" aria-label="Language" data-ko-aria-label="언어">
+      <button type="button" id="lang-en" lang="en" aria-label="English" title="English" aria-pressed="true">en</button>
+      <button type="button" id="lang-kr" lang="ko" aria-label="한국어" title="한국어" aria-pressed="false">kr</button>
+    </div>
+  </div>
+
+  <div class="tb-group">
+    <button id="btn-open-folder" class="tb-btn" title="Open a local project folder (Chrome/Edge)" data-ko-title="PC의 로컬 프로젝트 폴더 열기 (Chrome/Edge)">📂<span class="tb-opt-sm" data-ko=" 로컬 폴더"> Open folder</span></button>
+    <button id="btn-new-project" class="tb-btn" title="Create a Chaino project" data-ko-title="새 Chaino 프로젝트 만들기">✨<span class="tb-opt-sm" data-ko=" 새 프로젝트"> New project</span></button>
+    <button id="btn-new-file" class="tb-btn" title="Add a file to this project" data-ko-title="현재 프로젝트에 새 파일 추가">＋<span class="tb-opt-sm" data-ko=" 새 파일"> New file</span></button>
+    <button id="btn-save" class="tb-btn" title="Save (Ctrl+S)" data-ko-title="저장 (Ctrl+S)">💾<span class="tb-opt-sm" data-ko=" 저장"> Save</span></button>
+  </div>
+
+  <div class="tb-group">
+    <button id="btn-run-board" class="tb-btn tb-run" title="Upload and run on the board (F5)" data-ko-title="실제 Chaino 보드에 업로드 후 실행 (F5)"><span data-ko="▶ 보드">▶ Run</span><span class="tb-opt-md" data-ko=" 실행"> on board</span></button>
+    <button id="btn-run-sim" class="tb-btn tb-sim" title="Run in the browser WASM simulator (Ctrl+F5)" data-ko-title="브라우저 WASM 시뮬레이터에서 실행 (Ctrl+F5)"><span data-ko="🧪 시뮬">🧪 Sim</span><span class="tb-opt-md" data-ko="레이터">ulator</span></button>
+    <button id="btn-compile" class="tb-btn" title="Compile .sf to .sfc (F7)" data-ko-title=".sf → .sfc 컴파일 검사 (F7)" data-ko="✓ 컴파일">✓ Compile</button>
+    <button id="btn-stop" class="tb-btn tb-stop" title="Stop (Shift+F5)" data-ko-title="실행 중단 (Shift+F5)" disabled data-ko="■ 정지">■ Stop</button>
+  </div>
+
+  <div class="tb-group">
+    <button id="btn-connect" class="tb-btn chaino-btn" title="Connect to a Chaino board via Web Serial" data-ko-title="Web Serial로 Chaino 보드 연결/확인">
+      <span id="conn-dot" class="chaino-dot dot-off" aria-hidden="true"></span>
+      <span id="conn-label">Connect</span>
+    </button>
+    <button id="btn-firmware" class="tb-btn tb-tool" title="Save firmware (.uf2) and .api files or enter BOOTSEL" data-ko-title="기본/커스텀 펌웨어(.uf2) 및 .api 저장·BOOTSEL 안내">⬇<span class="tb-opt-sm" data-ko=" 펌웨어"> Firmware</span></button>
+  </div>
+
+  <div class="tb-group tb-right">
+    <button id="btn-toggle-sidebar" class="tb-btn tb-toggle on" aria-pressed="true" title="Toggle sidebar (Ctrl+B)" data-ko-title="좌측 창 열기/닫기 (Ctrl+B)">◧<span class="tb-opt-lg" data-ko=" 좌측창"> Sidebar</span></button>
+    <button id="btn-toggle-panel" class="tb-btn tb-toggle on" aria-pressed="true" title="Toggle output panel (Ctrl+J)" data-ko-title="하단 메시지 창 열기/닫기 (Ctrl+J)">⬓<span class="tb-opt-lg" data-ko=" 하단창"> Output</span></button>
+    <button id="btn-toggle-sim" class="tb-btn tb-toggle on" aria-pressed="true" title="Toggle simulator (Ctrl+Alt+B)" data-ko-title="우측 시뮬레이터 창 열기/닫기 (Ctrl+Alt+B)">◨<span class="tb-opt-lg" data-ko=" 우측창"> Simulator</span></button>
+    <button id="btn-clear-out" class="tb-btn" title="Clear output" data-ko-title="출력 지우기">⌫<span class="tb-opt-lg" data-ko=" 지움"> Clear</span></button>
+  </div>
+</header>
+
+<div id="work">
+  <nav id="activitybar" role="tablist" aria-orientation="vertical" aria-label="Navigation" data-ko-aria-label="탐색">
+    <button class="ab-btn on" data-view="files" role="tab" aria-selected="true" title="File explorer" data-ko-title="파일 탐색기">📁<span data-ko="파일">Files</span></button>
+    <button class="ab-btn" data-view="board" role="tab" aria-selected="false" title="Board & I²C chain" data-ko-title="보드 & I²C 체인">🔌<span data-ko="보드">Board</span></button>
+    <button class="ab-btn" data-view="libs" role="tab" aria-selected="false" title="Libraries" data-ko-title="라이브러리">📚<span>Lib</span></button>
+    <button class="ab-btn" data-view="examples" role="tab" aria-selected="false" title="17 built-in examples" data-ko-title="내장 예제 17종">📘<span data-ko="예제">Examples</span></button>
+    <button class="ab-btn" data-view="docs" role="tab" aria-selected="false" title="API guides" data-ko-title="API 매뉴얼">📖<span data-ko="문서">Docs</span></button>
+  </nav>
+
+  <aside id="sidebar" aria-label="Sidebar" data-ko-aria-label="좌측 탐색 창">
+    <div id="view-files" class="side-view">
+      <div class="side-head">
+        <span id="ws-title" class="side-title">Project</span>
+        <div class="side-head-actions">
+          <span id="ws-mode-badge" class="mode-badge">Browser</span>
+          <button id="btn-refresh-folder" class="side-icon" title="Refresh local folder" data-ko-title="로컬 폴더 다시 읽기" aria-label="Refresh local folder" data-ko-aria-label="로컬 폴더 다시 읽기" hidden>⟳</button>
+          <button id="btn-export-project" class="side-icon" title="Export project backup (.json)" data-ko-title="프로젝트 백업 내보내기 (.json)" aria-label="Export project backup" data-ko-aria-label="프로젝트 백업 내보내기">⬇</button>
+          <button id="btn-import-project" class="side-icon" title="Import project backup (.json)" data-ko-title="프로젝트 백업 가져오기 (.json)" aria-label="Import project backup" data-ko-aria-label="프로젝트 백업 가져오기">⬆</button>
+          <input id="project-import-input" type="file" accept=".json,application/json" hidden>
+          <button class="pane-close-btn" data-close-pane="sidebar" title="Close sidebar (Ctrl+B)" data-ko-title="좌측 창 닫기 (Ctrl+B)" aria-label="Close sidebar" data-ko-aria-label="좌측 창 닫기">✕</button>
+        </div>
+      </div>
+      <div id="file-tree" class="side-body" role="list" aria-label="Project files" data-ko-aria-label="프로젝트 파일 목록"></div>
+    </div>
+
+    <div id="view-examples" class="side-view" hidden>
+      <div class="side-head">
+        <span class="side-title" data-ko="내장 예제">Built-in examples</span>
+        <div class="side-head-actions">
+          <button class="pane-close-btn" data-close-pane="sidebar" title="Close sidebar (Ctrl+B)" data-ko-title="좌측 창 닫기 (Ctrl+B)" aria-label="Close sidebar" data-ko-aria-label="좌측 창 닫기">✕</button>
+        </div>
+      </div>
+      <div id="examples-list" class="side-body"></div>
+    </div>
+
+    <div id="view-board" class="side-view" hidden>
+      <div class="side-head">
+        <span class="side-title" data-ko="보드 &amp; I²C 체인">Board &amp; I²C chain</span>
+        <div class="side-head-actions">
+          <button id="btn-refresh-board" class="side-icon" title="Refresh connection" data-ko-title="연결 상태 새로 고침" aria-label="Refresh connection" data-ko-aria-label="연결 상태 새로 고침">⟳</button>
+          <button class="pane-close-btn" data-close-pane="sidebar" title="Close sidebar (Ctrl+B)" data-ko-title="좌측 창 닫기 (Ctrl+B)" aria-label="Close sidebar" data-ko-aria-label="좌측 창 닫기">✕</button>
+        </div>
+      </div>
+      <div id="board-panel" class="side-body"></div>
+    </div>
+
+    <div id="view-libs" class="side-view" hidden>
+      <div class="side-head">
+        <span class="side-title" data-ko="라이브러리">Libraries</span>
+        <div class="side-head-actions">
+          <button class="pane-close-btn" data-close-pane="sidebar" title="Close sidebar (Ctrl+B)" data-ko-title="좌측 창 닫기 (Ctrl+B)" aria-label="Close sidebar" data-ko-aria-label="좌측 창 닫기">✕</button>
+        </div>
+      </div>
+      <div id="libs-list" class="side-body"></div>
+    </div>
+
+    <div id="view-docs" class="side-view" hidden>
+      <div class="side-head">
+        <span class="side-title" data-ko="API 매뉴얼">API guides</span>
+        <div class="side-head-actions">
+          <button class="pane-close-btn" data-close-pane="sidebar" title="Close sidebar (Ctrl+B)" data-ko-title="좌측 창 닫기 (Ctrl+B)" aria-label="Close sidebar" data-ko-aria-label="좌측 창 닫기">✕</button>
+        </div>
+      </div>
+      <div id="docs-list" class="side-body"></div>
+    </div>
+  </aside>
+
+  <div id="split-sidebar" class="splitter splitter-v" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" data-ko-aria-label="좌측 창 너비 조절" title="Drag to resize the sidebar. Double-click to reset." data-ko-title="끌어서 좌측 창 너비 조절 (더블클릭: 기본 크기)"></div>
+
+  <main id="center-col">
+    <section id="editor-section">
+      <div id="tabs" role="tablist" aria-label="Open files" data-ko-aria-label="열린 파일 탭"></div>
+      <div id="doc-bar" hidden>
+        <span id="doc-title"></span>
+        <button id="btn-doc-close" class="tb-btn" data-ko="✕ 문서 닫기">✕ Close docs</button>
+      </div>
+      <div id="editor-host"></div>
+      <div id="doc-view" hidden><article id="doc-body"></article></div>
+    </section>
+
+    <div id="split-panel" class="splitter splitter-h" role="separator" aria-orientation="horizontal" aria-label="Resize output panel" data-ko-aria-label="하단 메시지 창 높이 조절" title="Drag to resize the output panel. Double-click to reset." data-ko-title="끌어서 하단 창 높이 조절 (더블클릭: 기본 크기)"></div>
+
+    <section id="panel" aria-label="Output panel" data-ko-aria-label="하단 메시지 창">
+      <div id="panel-tabs" role="tablist" aria-label="Output panel tabs" data-ko-aria-label="하단 패널 탭">
+        <button data-tab="output" role="tab" aria-selected="true" class="on" data-ko="출력">Output</button>
+        <button data-tab="problems" role="tab" aria-selected="false"><span data-ko="문제 ">Problems </span><span id="problem-count"></span></button>
+        <span id="panel-entry-badge"></span>
+        <button id="btn-close-panel" class="pane-close-btn" data-close-pane="panel" title="Close output panel (Ctrl+J)" data-ko-title="하단 메시지 창 닫기 (Ctrl+J)" aria-label="Close output panel" data-ko-aria-label="하단 메시지 창 닫기">✕</button>
+      </div>
+      <div id="output-wrap"><pre id="output"></pre></div>
+      <div id="problems" hidden></div>
+    </section>
+  </main>
+
+  <div id="split-sim" class="splitter splitter-v" role="separator" aria-orientation="vertical" aria-label="Resize simulator" data-ko-aria-label="우측 시뮬레이터 창 너비 조절" title="Drag to resize the simulator. Double-click to reset." data-ko-title="끌어서 우측 창 너비 조절 (더블클릭: 기본 크기)"></div>
+
+  <aside id="sim-pane" aria-label="Simulator panel" data-ko-aria-label="우측 시뮬레이터 창">
+    <div class="side-head">
+      <span class="side-title" data-ko="브라우저 시뮬레이터">Browser simulator</span>
+      <div class="side-head-actions">
+        <select id="sim-profile" title="Simulator board profile" data-ko-title="시뮬레이터 보드 프로필" aria-label="Simulator board profile" data-ko-aria-label="시뮬레이터 보드 프로필">
+          <option value="auto" data-ko="자동 감지">Auto</option>
+          <option value="pico">Pico</option>
+          <option value="oled">OLED</option>
+        </select>
+        <button id="btn-close-sim" class="pane-close-btn" data-close-pane="sim" title="Close simulator (Ctrl+Alt+B)" data-ko-title="우측 시뮬레이터 창 닫기 (Ctrl+Alt+B)" aria-label="Close simulator" data-ko-aria-label="우측 시뮬레이터 창 닫기">✕</button>
+      </div>
+    </div>
+    <div class="sim-body">
+      <div class="sim-card">
+        <div class="sim-card-head">
+          <span>1.3" OLED (128×64)</span>
+          <span id="oled-meta" class="muted">Idle</span>
+        </div>
+        <div class="oled-bezel">
+          <canvas id="oled-canvas" width="128" height="64"></canvas>
+        </div>
+      </div>
+
+      <div class="sim-card">
+        <div class="sim-card-head">
+          <span data-ko="온보드 LED &amp; GPIO">Onboard LED &amp; GPIO</span>
+          <span id="led-label" class="muted">GP25 OFF</span>
+        </div>
+        <div class="led-row">
+          <span id="led-bulb" class="led-bulb"></span>
+          <span id="gpio-summary" class="gpio-summary" data-ko="실행 시 GPIO 상태 표시">GPIO status appears during a run</span>
+        </div>
+        <div class="sim-subhead" data-ko="가상 핀 입력 / 버튼 IRQ">Virtual inputs / button IRQ</div>
+        <div id="sim-input-pins" class="sim-input-pins"></div>
+        <div class="sim-pin-ctrl">
+          <select id="sim-pin-select" aria-label="Select a virtual GPIO input" data-ko-aria-label="가상 입력 GPIO 핀 선택"></select>
+          <button id="btn-sim-pin-pulse" type="button" class="tb-btn sim-mini-btn" title="Pulse the selected input pin to trigger an interrupt" data-ko-title="선택한 입력 핀에 버튼 펄스 전송 (IRQ 발생)" data-ko="펄스">Pulse</button>
+          <button id="btn-sim-pin-toggle" type="button" class="tb-btn sim-mini-btn" title="Toggle the selected input between HIGH and LOW" data-ko-title="선택한 입력 핀의 HIGH/LOW 레벨 반전" data-ko="토글">Toggle</button>
+        </div>
+      </div>
+
+      <div class="sim-card">
+        <div class="sim-card-head">
+          <span>NeoPixel · PWM · Tone</span>
+          <button id="btn-sim-audio" type="button" class="side-icon sim-audio-btn" aria-pressed="false" title="Toggle simulated buzzer sound" data-ko-title="시뮬레이터 Tone 부저음 재생 켜기/끄기">🔇 Buzzer</button>
+        </div>
+        <div id="sim-neo-wrap" class="sim-periph-row">
+          <span id="sim-neo-meta" class="muted">NeoPixel: Idle</span>
+          <div id="sim-neo-strip" class="sim-neo-strip"></div>
+        </div>
+        <div id="sim-pwm-summary" class="sim-periph-line muted">PWM: Idle</div>
+        <div id="sim-tone-summary" class="sim-periph-line muted">Tone: Idle</div>
+      </div>
+
+      <details id="sim-adc-details" class="sim-card sim-details">
+        <summary class="sim-details-sum">
+          <span data-ko="가상 ADC 입력 (GP26..29)">Virtual ADC (GP26..29)</span>
+          <button id="btn-sim-adc-reset" type="button" class="side-icon sim-mini-reset" title="Restore default ADC values" data-ko-title="ADC 기본값 복원" data-ko="초기화">Reset</button>
+        </summary>
+        <div id="sim-adc-sliders" class="sim-adc-list"></div>
+      </details>
+
+      <div class="sim-card">
+        <div class="sim-card-head">
+          <span data-ko="시뮬레이터 VM 메모리 풀">Simulator VM memory pool</span>
+          <span id="mem-label" class="muted">-</span>
+        </div>
+        <div class="mem-bar-bg"><div id="mem-bar-fill" class="mem-bar-fill"></div></div>
+      </div>
+
+      <div class="sim-hint" id="sim-hint"></div>
+    </div>
+  </aside>
+</div>
+
+<footer id="status">
+  <span id="status-left">Initializing...</span>
+  <span id="status-right"></span>
+</footer>
+
+<div id="modal-backdrop" hidden>
+  <div id="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div id="modal-title"></div>
+    <div id="modal-body"></div>
+    <div id="modal-error" class="modal-error" role="alert" hidden></div>
+    <div id="modal-actions"></div>
+  </div>
+</div>
+
+<script src="./assets/vendor/marked.umd.js"></script>
+<script src="./assets/vendor/purify.min.js"></script>
+<script type="module" src="./app/main.js"></script>
+</body>
+</html>
