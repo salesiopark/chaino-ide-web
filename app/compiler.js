@@ -4,6 +4,7 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 let instancePromise = null;
+export let compilerInfo = null;
 
 async function loadCompiler() {
   const response = await fetch(new URL('../wasm/chaino-compiler.wasm', import.meta.url));
@@ -13,7 +14,13 @@ async function loadCompiler() {
   const result = typeof WebAssembly.instantiateStreaming === 'function' && mime === 'application/wasm'
     ? await WebAssembly.instantiateStreaming(response, {})
     : await WebAssembly.instantiate(await response.arrayBuffer(), {});
-  return result.instance.exports;
+  const wasm = result.instance.exports;
+  // The loaded module is authoritative, even with an older cached WASM.
+  if (wasm.wasm_build_info) {
+    wasm.wasm_build_info();
+    compilerInfo = readJsonResult(wasm);
+  }
+  return wasm;
 }
 
 export function initCompiler() {

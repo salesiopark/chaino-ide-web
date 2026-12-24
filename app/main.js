@@ -10,6 +10,7 @@ import {
 } from './chaino-proto.js';
 import {
   buildCustomFirmware,
+  compilerInfo,
   compileProject,
   detectCustomBoard,
   initCompiler,
@@ -274,6 +275,11 @@ function jumpToFileLine(file, line) {
 }
 
 function setStatus(left, right) {
+  // Also populate the badge if the initial fetch failed and a later run retried.
+  if (compilerInfo && $('core-info').hidden) {
+    $('core-info').textContent = `Core v${compilerInfo.version} · ${compilerInfo.sourceId.slice(0, 8)}`;
+    $('core-info').hidden = false;
+  }
   if (left != null) $('status-left').textContent = state.statusLeft = left;
   if (right != null) $('status-right').textContent = state.statusRight = right;
 }
@@ -2686,6 +2692,16 @@ function switchLanguage(next) {
 }
 
 async function boot() {
+  $('core-info').onclick = () => {
+    const info = compilerInfo;
+    const rows = [
+      ['Sofia Core', info.version], ['SofiaScript', info.language],
+      [t('coreSource'), info.sourceId], [t('coreTarget'), info.target], [t('coreProfile'), info.profile],
+    ];
+    showModal(t('coreBuild'), rows.map(([key, value]) =>
+      `<div class="board-kv"><span>${escapeHtml(key)}</span><span>${escapeHtml(value)}</span></div>`
+    ).join(''), [{ label: t('close'), primary: true }]);
+  };
   $('lang-en').onclick = () => switchLanguage('en');
   $('lang-kr').onclick = () => switchLanguage('ko');
   paintLanguage();
