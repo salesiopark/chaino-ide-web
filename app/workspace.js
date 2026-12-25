@@ -3,7 +3,21 @@ import { t, localizedError } from './i18n.js';
 // - Mode A ('memory'): Instant browser storage (localStorage), works on any browser/GitHub Pages.
 // - Mode B ('fs'): Local disk folder via Chrome/Edge File System Access API (showDirectoryPicker).
 
-const STORAGE_KEY = 'sofia_chaino_web_ws_v1';
+const LEGACY_KEY = 'sofia_chaino_web_ws_v1';
+const PROJECT_KEY = 'sofia_chaino_web_project_v2:';
+const LAST_KEY = 'sofia_chaino_web_last_v2';
+const MAX_FILE_BYTES = 512 * 1024;
+
+function allowedPath(rel, directory = false) {
+  return rel.split('/').every(part => part && !part.startsWith('.') && part !== 'build' && part !== 'node_modules')
+    && (directory || /\.(sf|sfon|api|md|txt|json)$/i.test(rel));
+}
+
+function newFilePath(raw) {
+  const clean = String(raw ?? '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!allowedPath(clean)) throw localizedError('invalidName');
+  return clean;
+}
 
 export function isLocalFolderSupported() {
   return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
@@ -30,17 +44,24 @@ export class Workspace {
     this._diskQueue = Promise.resolve();
     this._revision = 0;
     this._lastSave = new Map();
+    this.projectId = null;
+    this._diskContents = new Map();
   }
 
   loadSavedOrDefault(defaultProject) {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.files && Object.keys(parsed.files).length > 0) {
-          this.loadMemoryProject(parsed.name || 'my-chaino', parsed.files, false);
-          return true;
-        }
+      const last = localStorage.getItem(LAST_KEY);
+      if (last) {
+        this.openProject(last);
+        return true;
+      }
+      // Missing means first launch after upgrade. Empty means deliberately deleted.
+      const old = last === null && localStorage.getItem(LEGACY_KEY);
+      if (old) {
+        const { name, files } = Workspace.parseImportedProject(old, 'my-chaino');
+        this.loadMemoryProject(name, files, false);
+        try { this._persistMemory(); } catch { /* Keep v1 readable even at quota. */ }
+        return true;
       }
     } catch {}
     // Startup also works when the browser denies storage access.
@@ -48,11 +69,46 @@ export class Workspace {
     return false;
   }
 
-  _persistMemory(files = this.files, name = this.name, onStorageError) {
+  listProjects() {
+    const projects = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(PROJECT_KEY)) continue;
+      try {
+        const { name, savedAt } = JSON.parse(localStorage.getItem(key));
+        projects.push({ id: key.slice(PROJECT_KEY.length), name, savedAt });
+      } catch { /* An unreadable record must not hide other projects. */ }
+    }
+    return projects.sort((a, b) => b.savedAt - a.savedAt);
+  }
+
+  openProject(id) {
+    const saved = JSON.parse(localStorage.getItem(PROJECT_KEY + id));
+    if (!saved?.files) throw localizedError('missingProject');
+    this.loadMemoryProject(saved.name, saved.files, false);
+    this.projectId = id;
+    this._rememberProject(id);
+  }
+
+  deleteProject(id) {
+    if (localStorage.getItem(LAST_KEY) === id) localStorage.setItem(LAST_KEY, '');
+    localStorage.removeItem(PROJECT_KEY + id);
+    if (this.projectId === id) this.projectId = null;
+  }
+
+  _rememberProject(id) {
+    // The project record is authoritative if the small startup pointer cannot fit.
+    try { localStorage.setItem(LAST_KEY, id); } catch {}
+  }
+
+  _persistMemory(files = this.files, name = this.name, onStorageError, id = this.projectId) {
     // Explicit saves and file mutations are strict. Only the UI can opt into a temporary project.
-    const data = JSON.stringify({ name, files });
+    const data = JSON.stringify({ name, files, savedAt: Date.now() });
     try {
-      localStorage.setItem(STORAGE_KEY, data);
+      id ??= crypto.randomUUID();
+      localStorage.setItem(PROJECT_KEY + id, data);
+      if (id !== this.projectId) this._rememberProject(id);
+      this.projectId = id;
       return true;
     } catch (error) {
       if (!onStorageError) throw error;
@@ -68,7 +124,9 @@ export class Workspace {
       files[clean] = String(v);
     }
     name = name || 'chaino-project';
-    const temporary = persist && !this._persistMemory(files, name, onStorageError);
+    const temporary = persist && !this._persistMemory(files, name, onStorageError, null);
+    if (!persist || temporary) this.projectId = null;
+    this._diskContents.clear();
     this.mode = 'memory';
     this.name = name;
     this.files = files;
@@ -136,13 +194,13 @@ export class Workspace {
     const loaded = Object.create(null);
     async function walk(dir, prefix) {
       for await (const [name, entry] of dir.entries()) {
-        if (name === 'build' || name.startsWith('.') || name === 'node_modules') continue;
         const rel = prefix ? `${prefix}/${name}` : name;
+        if (!allowedPath(rel, entry.kind === 'directory')) continue;
         if (entry.kind === 'directory') {
           await walk(entry, rel);
-        } else if (entry.kind === 'file' && /\.(sf|sfon|api|md|txt|json)$/i.test(name)) {
+        } else if (entry.kind === 'file') {
           const file = await entry.getFile();
-          if (file.size <= 512 * 1024) {
+          if (file.size <= MAX_FILE_BYTES) {
             loaded[rel] = await file.text();
           }
         }
@@ -153,6 +211,8 @@ export class Workspace {
       throw localizedError('projectChangedReading');
     }
     this.dirHandle = handle;
+    this.projectId = null;
+    this._diskContents = new Map(Object.entries(loaded));
     this.mode = 'fs';
     this.name = handle.name;
     this.files = loaded;
@@ -198,13 +258,25 @@ export class Workspace {
     return { dir, name };
   }
 
-  async saveFile(rel, content) {
+  async _checkOriginal(dir, name, rel, files, confirmOverwrite) {
+    const fh = await dir.getFileHandle(name);
+    if (this._diskContents.has(rel) && typeof fh.getFile === 'function') {
+      const file = await fh.getFile();
+      if (file.size > MAX_FILE_BYTES || await file.text() !== this._diskContents.get(rel)) {
+        if (files !== this.files || !confirmOverwrite?.(rel)) throw localizedError('diskChanged', rel);
+      }
+    }
+    if (files !== this.files) throw localizedError('projectChanged');
+    return fh;
+  }
+
+  async saveFile(rel, content, confirmOverwrite) {
     if (!Object.hasOwn(this.files, rel)) throw localizedError('missingFile', rel);
     const pending = this._lastSave.get(rel);
     if (pending?.files === this.files && pending.content === content && this.files[rel] === content) {
       return pending.promise;
     }
-    if (!this.dirty.has(rel) && this.files[rel] === content && !pending) {
+    if ((this.mode === 'fs' || this.projectId) && !this.dirty.has(rel) && this.files[rel] === content && !pending) {
       return;
     }
     this.setInMemory(rel, content);
@@ -218,8 +290,10 @@ export class Workspace {
     try {
       save.promise = this._onDisk(async (root, files) => {
         if (!Object.hasOwn(files, rel)) throw localizedError('missingFile', rel);
-        const { dir, name } = await this._parent(root, rel, true);
-        await writeFileHandle(await dir.getFileHandle(name, { create: true }), content);
+        const { dir, name } = await this._parent(root, rel, false);
+        const fh = await this._checkOriginal(dir, name, rel, files, confirmOverwrite);
+        await writeFileHandle(fh, content);
+        if (this.files === files) this._diskContents.set(rel, content);
         if (this.files === files && this._lastSave.get(rel) === save && files[rel] === content) {
           this.dirty.delete(rel);
         }
@@ -246,10 +320,7 @@ export class Workspace {
   }
 
   async createFile(rel, content = '') {
-    const clean = rel.trim().replace(/\\/g, '/').replace(/^\/+/, '');
-    if (clean.split('/').some(part => !part || part === '.' || part === '..')) {
-      throw localizedError('invalidName');
-    }
+    const clean = newFilePath(rel);
     const duplicate = () => localizedError('duplicate', clean);
     if (Object.hasOwn(this.files, clean)) throw duplicate();
     if (this.mode === 'memory') {
@@ -268,6 +339,7 @@ export class Workspace {
         const fh = await dir.getFileHandle(name, { create: true });
         if (content) await writeFileHandle(fh, content);
         if (this.files !== files) throw localizedError('projectChangedCreating');
+        this._diskContents.set(clean, content);
       });
     }
     this.files[clean] = content;
@@ -285,8 +357,10 @@ export class Workspace {
     } else {
       await this._onDisk(async (root, files) => {
         const { dir, name } = await this._parent(root, rel, false);
+        await this._checkOriginal(dir, name, rel, files);
         await dir.removeEntry(name);
         if (this.files !== files) throw localizedError('projectChangedDeleting');
+        this._diskContents.delete(rel);
       });
     }
     delete this.files[rel];
@@ -296,10 +370,7 @@ export class Workspace {
 
   async renameFile(oldRel, newRel) {
     if (!Object.hasOwn(this.files, oldRel)) throw localizedError('missingFile', oldRel);
-    const clean = String(newRel ?? '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
-    if (clean.split('/').some((part) => !part || part === '.' || part === '..')) {
-      throw localizedError('invalidName');
-    }
+    const clean = newFilePath(newRel);
     if (clean === oldRel) return oldRel;
     const duplicate = () => localizedError('duplicate', clean);
     if (Object.hasOwn(this.files, clean)) throw duplicate();
@@ -315,6 +386,8 @@ export class Workspace {
       await this._onDisk(async (root, files) => {
         if (!Object.hasOwn(files, oldRel)) throw localizedError('missingFile', oldRel);
         if (Object.hasOwn(files, clean)) throw duplicate();
+        const src = await this._parent(root, oldRel, false);
+        await this._checkOriginal(src.dir, src.name, oldRel, files);
         const dst = await this._parent(root, clean, true);
         try {
           await dst.dir.getFileHandle(dst.name);
@@ -324,9 +397,13 @@ export class Workspace {
         }
         const fh = await dst.dir.getFileHandle(dst.name, { create: true });
         await writeFileHandle(fh, content);
-        const src = await this._parent(root, oldRel, false);
+        // Never remove a source changed during the copy.
+        await this._checkOriginal(src.dir, src.name, oldRel, files);
+        if (files[oldRel] !== content) throw localizedError('editedDuringSave');
         await src.dir.removeEntry(src.name);
         if (this.files !== files) throw localizedError('projectChangedRenaming');
+        this._diskContents.delete(oldRel);
+        this._diskContents.set(clean, content);
       });
       delete this.files[oldRel];
       this.files[clean] = content;

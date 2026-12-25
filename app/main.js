@@ -71,6 +71,7 @@ const state = {
   simWorker: null,
   simWorkerBoard: null,
   simWorkerBusy: false,
+  simKillTimer: null,
   simPoolBytes: 207 * 1024,
   simPinModes: new Map(), // pin -> { mode, val }
   simPinOverrides: Object.create(null),
@@ -866,6 +867,8 @@ function syncRunButtons() {
 }
 
 function setRunning(running, mode = null) {
+  clearTimeout(state.simKillTimer);
+  state.simKillTimer = null;
   if (!running) {
     stopSimBuzzer();
     state.stopState = null;
@@ -926,7 +929,7 @@ function getExtraChainoClasses(baseApi) {
     if (parsed) extra[parsed.name] = parsed.cls;
   }
   for (const [rel, content] of Object.entries(ws.files)) {
-    if (!rel.endsWith('.api')) continue;
+    if (!/^api\/[^/]+\.api$/.test(rel)) continue;
     const live = state.activeFile === rel && editor ? editor.getValue() : content;
     const parsed = parseCustomApiClass(live, baseMethods);
     if (parsed) extra[parsed.name] = parsed.cls;
@@ -937,14 +940,12 @@ function getExtraChainoClasses(baseApi) {
 // ---------------- Workspace & Tabs ----------------
 
 function buildVfsWithLibs() {
-  const vfs = {};
-  for (const [k, v] of Object.entries(state.libsFiles)) {
-    vfs[k] = v;
+  const input = /\.(sf|sfon|api)$/i;
+  const vfs = { ...state.libsFiles };
+  for (const k of Object.keys(ws.files)) {
+    if (input.test(k)) vfs[k] = ws.files[k];
   }
-  for (const [k, v] of Object.entries(ws.files)) {
-    vfs[k] = v;
-  }
-  if (state.activeFile && editor) {
+  if (state.activeFile && editor && input.test(state.activeFile)) {
     vfs[state.activeFile] = editor.getValue();
   }
   return vfs;
@@ -1166,7 +1167,7 @@ function showProject(entry) {
 }
 
 async function saveWorkspace(rel = null) {
-  if (rel && !ws.dirty.has(rel) && editor && ws.readFile(rel) === editor.getValue()) {
+  if (rel && (ws.mode === 'fs' || ws.projectId) && !ws.dirty.has(rel) && editor && ws.readFile(rel) === editor.getValue()) {
     setStatus(message('saved', rel));
     return true;
   }
@@ -1174,7 +1175,7 @@ async function saveWorkspace(rel = null) {
   const files = ws.files;
   try {
     let temporary = false;
-    if (rel) await ws.saveFile(rel, editor.getValue());
+    if (rel) await ws.saveFile(rel, editor.getValue(), path => confirm(t('overwriteDisk', path)));
     else temporary = !(await ws.saveAll(warnTemporaryProject));
     if (files !== ws.files) throw localizedError('projectChangedSaving');
     if (temporary) return true;
@@ -1340,7 +1341,7 @@ function renderExamples() {
       const activate = () => {
         if (!canSwitchProject()) return;
         try {
-          ws.loadMemoryProject(ex.name, ex.files, true, warnTemporaryProject);
+          ws.loadMemoryProject(ex.name, ex.files, false);
         } catch (error) {
           showWorkspaceError(message('openExample'), error);
           return;
@@ -1554,7 +1555,26 @@ async function doCompileOnly() {
   }
 }
 
+const pendingDisplay = new Map();
+let displayFrame = null;
+
+function flushSimDisplay() {
+  if (displayFrame !== null) cancelAnimationFrame(displayFrame);
+  displayFrame = null;
+  for (const msg of pendingDisplay.values()) {
+    switch (msg.type) {
+      case 'oled': drawOledFramebuffer(new Uint8Array(msg.fb), msg); break;
+      case 'gpio': updateGpioDisplay(msg.pin, msg.val); break;
+      case 'pwm': updateSimPwm(msg.pin, msg.active, msg.duty, msg.hz); break;
+      case 'neopixel': updateSimNeopixel(msg.pin, msg.count, new Uint8Array(msg.rgb)); break;
+      case 'mem': updateSimMemDisplay(msg.used, msg.peak, state.simPoolBytes); break;
+    }
+  }
+  pendingDisplay.clear();
+}
+
 function terminateSimWorker() {
+  flushSimDisplay();
   if (state.simWorker) {
     state.simWorker.terminate();
     state.simWorker = null;
@@ -1630,26 +1650,26 @@ async function doRunSimulator() {
     state.simWorkerBusy = true;
 
     worker.onmessage = (ev) => {
-      if (state.simWorker !== worker) return;
+      if (state.simWorker !== worker || state.stopState !== stopState) return;
       const msg = ev.data || {};
+      if (msg.type === 'display') {
+        for (const update of msg.updates) {
+          // The IDE shows one strip, but tracks each GPIO and PWM pin.
+          const key = update.type === 'neopixel' ? update.type : update.type + (update.pin ?? '');
+          pendingDisplay.set(key, update);
+        }
+        if (displayFrame === null) displayFrame = requestAnimationFrame(flushSimDisplay);
+        return;
+      }
+      if (msg.type !== 'stdout') flushSimDisplay();
       if (msg.type === 'started') {
         state.simPoolBytes = msg.poolBytes || (profile === 'oled' ? 192 : 207) * 1024;
       } else if (msg.type === 'stdout') {
         appendOutput(msg.isStderr ? diagnostic(msg.text) : msg.text, msg.isStderr ? 'stderr' : 'stdout');
-      } else if (msg.type === 'oled') {
-        drawOledFramebuffer(new Uint8Array(msg.fb), msg);
-      } else if (msg.type === 'gpio') {
-        updateGpioDisplay(msg.pin, msg.val);
       } else if (msg.type === 'gpio_mode') {
         updateSimGpioMode(msg.pin, msg.mode, msg.val);
-      } else if (msg.type === 'pwm') {
-        updateSimPwm(msg.pin, msg.active, msg.duty, msg.hz);
       } else if (msg.type === 'tone') {
         updateSimTone(msg.pin, msg.active, msg.hz);
-      } else if (msg.type === 'neopixel') {
-        updateSimNeopixel(msg.pin, msg.count, new Uint8Array(msg.rgb));
-      } else if (msg.type === 'mem') {
-        updateSimMemDisplay(msg.used, msg.peak, state.simPoolBytes);
       } else if (msg.type === 'done') {
         state.simWorkerBusy = false;
         const label =
@@ -1669,7 +1689,7 @@ async function doRunSimulator() {
       }
     };
     worker.onerror = (err) => {
-      if (state.simWorker !== worker) return;
+      if (state.simWorker !== worker || state.stopState !== stopState) return;
       terminateSimWorker();
       appendOutput(message('workerError', errorDetail(err)), 'stderr');
       setRunning(false);
@@ -1914,6 +1934,9 @@ async function doRunBoard() {
     if (outcome.exitCode === 0) {
       appendOutput(message('boardFinish'), 'info');
       setStatus(message('boardFinished'));
+    } else if (outcome.exitCode === 2) {
+      appendOutput(message('boardStoppedLog'), 'info');
+      setStatus(message('boardStopped'));
     } else if (outcome.exitCode === 3) {
       appendOutput(message('boardCleanup'), 'stderr');
       setStatus(message('cleanupWarning'));
@@ -1948,11 +1971,12 @@ async function doStop() {
   }
 
   if (state.stopState) state.stopState.requested = true;
-  if (state.runMode === 'sim' && state.simWorker) {
+  if (state.runMode === 'sim' && state.simWorkerBusy && state.simKillTimer === null) {
+    const run = state.stopState;
     state.simWorker.postMessage({ type: 'stop' });
     const w = state.simWorker;
-    setTimeout(() => {
-      if (state.running && state.runMode === 'sim' && state.simWorker === w) {
+    state.simKillTimer = setTimeout(() => {
+      if (state.stopState === run && state.simWorkerBusy && state.simWorker === w) {
         terminateSimWorker();
         appendOutput(message('simKilled'), 'stderr');
         setRunning(false);
@@ -2067,7 +2091,7 @@ function renderBoardStatus() {
                <button id="bp-save-api" type="button" class="tb-btn" title="${t('saveAs', escapeHtml(custom.apiFilename))}">${t('saveApi')}</button>
                <button id="bp-copy-api" type="button" class="tb-btn" title="${t('copyApiHint')}">${t('copyApi')}</button>
              </div>
-             <button id="bp-add-api-ws" type="button" class="tb-btn" title="${t('addApiHint', escapeHtml(custom.apiFilename))}">${t('addApiButton', escapeHtml(custom.apiFilename))}</button>`
+             <button id="bp-add-api-ws" type="button" class="tb-btn" title="${t('addApiHint', escapeHtml(custom.apiPath))}">${t('addApiButton', escapeHtml(custom.apiPath))}</button>`
           : ''
       }
     </div>
@@ -2259,7 +2283,7 @@ async function copyLastCustomApiJson() {
 async function addLastCustomApiToWorkspace() {
   const custom = state.lastCustomUf2;
   if (!custom?.apiJson) return false;
-  const rel = custom.apiFilename;
+  const rel = custom.apiPath;
   const content = custom.apiJson.endsWith('\n') ? custom.apiJson : `${custom.apiJson}\n`;
   try {
     if (ws.readFile(rel) != null) {
@@ -2326,6 +2350,7 @@ async function doBuildCustomFirmware() {
       filename,
       bytes: res.uf2Bytes,
       apiFilename,
+      apiPath: 'api/' + apiFilename,
       apiJson: res.api_json,
       moduleName: res.module_name,
       board: res.board,
@@ -2352,7 +2377,7 @@ function openFirmwareModal() {
     : '';
   const apiStep = custom
     ? `<div class="modal-step">
-         <b>${t('moduleApi')} (<code>${escapeHtml(custom.apiFilename)}</code>)</b><br>
+         <b>${t('moduleApi')} (<code>${escapeHtml(custom.apiPath)}</code>)</b><br>
          ${t('apiHint')}
        </div>`
     : '';
@@ -2484,6 +2509,59 @@ function showModal(title, bodyHtml, actions) {
   const firstInput = $('modal-body').querySelector('input, select');
   if (firstInput) firstInput.focus();
   else (primaryBtn || actBox.querySelector('button'))?.focus();
+}
+
+function openSavedProjects() {
+  let projects;
+  try {
+    projects = ws.listProjects();
+  } catch (e) {
+    showWorkspaceError(message('savedProjects'), e);
+    return;
+  }
+  const actions = [{ label: t('cancel') }];
+  if (!projects.length) {
+    showModal(t('savedProjects'), t('noProjects'), actions);
+    return;
+  }
+  const selected = () => projects[$('saved-projects').selectedIndex];
+  actions.push({
+    label: t('deleteProject'),
+    onClick() {
+      const { id, name } = selected();
+      const current = ws.projectId === id;
+      if ((current && !canSwitchProject()) || !confirm(t('confirmDeleteProject', name))) return false;
+      try {
+        ws.deleteProject(id);
+        if (current) {
+          ws.loadMemoryProject('my-chaino', {}, false);
+          showProject(null);
+        }
+      } catch (e) {
+        setModalError(e.message);
+        return false;
+      }
+    },
+  }, {
+    label: t('openProject'), primary: true,
+    onClick() {
+      if (!canSwitchProject()) return false;
+      try {
+        ws.openProject(selected().id);
+        showProject(ws.pickEntryFile(null) || ws.listFiles()[0]);
+      } catch (e) {
+        setModalError(e.message);
+        return false;
+      }
+    },
+  });
+  showModal(t('savedProjects'), '<select id="saved-projects" aria-labelledby="modal-title" size="6"></select>', actions);
+  const list = $('saved-projects');
+  for (const { id, name, savedAt } of projects) {
+    const date = new Date(savedAt).toLocaleString(document.documentElement.lang);
+    list.add(new Option(name + ' · ' + date, id));
+  }
+  list.selectedIndex = Math.max(0, projects.findIndex(p => p.id === ws.projectId));
 }
 
 function openNewProjectModal() {
@@ -2767,6 +2845,7 @@ async function boot() {
   };
 
   $('btn-new-project').onclick = openNewProjectModal;
+  $('btn-projects').onclick = openSavedProjects;
   $('btn-new-file').onclick = openNewFileModal;
   $('btn-save').onclick = saveCurrentFile;
   $('btn-run-board').onclick = doRunBoard;

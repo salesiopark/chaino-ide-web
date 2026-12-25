@@ -685,6 +685,11 @@ export class WebSerialChaino {
     let stopAck = false;
     let stopDeadline = 0;
     let dropCheck = null;
+    let lastRx = performance.now();
+    let probeSeq = null;
+    let terminalInfo = null;
+    const terminal = state => ['IDLE', 'ERROR', 'OOM', 'SAFE'].includes(state);
+    const drainMs = 500;
 
     this._activeReaders++;
     try {
@@ -693,8 +698,20 @@ export class WebSerialChaino {
           this._warnStdoutDrop(onEvent);
           dropCheck = null;
         }
-        if (done && (!stopSent || stopAck) && !dropCheck) break;
-        if (!done && stopState && stopState.requested && !stopSent) {
+        const quiet = performance.now() - lastRx;
+        if (!dropCheck) {
+          if (done && (!stopSent || stopAck || quiet >= drainMs)) break;
+          // INFO is sent ahead of buffered output. Prefer the real final STATUS
+          // and wait for a quiet interval before falling back to diagnostics.
+          if (!done && (terminalInfo || stopAck) && quiet >= drainMs && !this.frameQueue.length) {
+            const diag = terminalInfo?.diagnostics;
+            if ((terminalInfo && terminalInfo.state !== 'IDLE') || (diag?.last_error && diag.last_error !== 2)) rc = 1;
+            else if (rc !== 1 && (diag?.last_error === 2 || stopSent)) rc = 2;
+            else if (!rc && (diag?.local_warnings || diag?.remote_warnings)) rc = 3;
+            break;
+          }
+        }
+        if (!done && !terminalInfo && stopState?.requested && !stopSent) {
           stopSent = true;
           stopDeadline = performance.now() + 2500;
           onEvent(serialNotice('sendingStop'));
@@ -707,7 +724,7 @@ export class WebSerialChaino {
           }
         }
 
-        if (stopSent && !(done && stopAck)) {
+        if (stopSent && !stopAck && !done && !terminalInfo) {
           if (performance.now() >= stopDeadline) {
             onEvent(serialNotice('stopTimeout'));
             rc = 1;
@@ -717,6 +734,11 @@ export class WebSerialChaino {
 
         let fr;
         try {
+          // Keep a single receiver. A timeout or a missing INFO is never EOF.
+          if (!done && !terminalInfo && !stopAck && !dropCheck && quiet >= 2000 && !this.frameQueue.length) {
+            probeSeq = await this.send(PKT_HELLO, Uint8Array.of(HELLO_FLAG_INFO_EXT));
+            lastRx = performance.now();
+          }
           fr = await this._recvFrame(80);
         } catch (e) {
           onEvent(serialNotice('commError', errorDetail(e)));
@@ -724,6 +746,15 @@ export class WebSerialChaino {
           break;
         }
         if (!fr) continue;
+        lastRx = performance.now();
+        if (probeSeq !== null && fr.pktType === PKT_INFO && fr.seq === probeSeq) {
+          probeSeq = null;
+          try {
+            const info = parseInfoPayload(fr.payload);
+            if (terminal(info.state)) terminalInfo = info;
+          } catch { /* A malformed probe cannot confirm termination. */ }
+          continue;
+        }
 
         if (dropCheck && fr.pktType === PKT_INFO && fr.seq === dropCheck.seq) {
           let drops;
@@ -747,7 +778,7 @@ export class WebSerialChaino {
         }
 
         if (fr.pktType === PKT_ACK && fr.payload.length > 0 && fr.payload[0] === PKT_STOP) {
-          if (stopSeq === fr.seq) stopAck = true;
+          if (stopSent && stopSeq === fr.seq) stopAck = true;
           continue;
         }
         if (fr.pktType === PKT_NACK && fr.payload.length > 0 && fr.payload[0] === PKT_STOP) {
@@ -759,12 +790,18 @@ export class WebSerialChaino {
           }
         }
 
+        if (fr.pktType === PKT_ERROR && fr.payload.length) {
+          const code = fr.payload[0];
+          if (code === 2 && rc !== 1) rc = 2;
+          else if (code !== ERR_CLEANUP && code !== ERR_LOCAL_CLEANUP) rc = 1;
+        }
         if (fr.pktType === PKT_STATUS && fr.payload.length >= 10) {
           const st = stateName(fr.payload[0]);
           const msg = decUtf8.decode(fr.payload.subarray(10));
-          if (['IDLE', 'ERROR', 'OOM', 'SAFE'].includes(st) && ['finished', 'stopped', 'error'].includes(msg)) {
+          if (terminal(st) && ['finished', 'stopped', 'error'].includes(msg)) {
             done = true;
-            if (msg === 'error') rc = 1;
+            if (msg === 'error' || st !== 'IDLE') rc = 1;
+            else if (msg === 'stopped' && rc !== 1) rc = 2;
           }
         }
 

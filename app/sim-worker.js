@@ -9,42 +9,59 @@ self.simPinQueue = [];
 self.simPinInputs = Object.create(null);
 self.simAdcRaw = Object.create(null);
 
+// Coalesce display snapshots only. Input edges and console output stay ordered.
+const display = new Map();
+let frameTimer = null;
+
+function flushDisplay() {
+  clearTimeout(frameTimer);
+  frameTimer = null;
+  if (!display.size) return;
+  const updates = Array.from(display.values());
+  display.clear();
+  const transfers = updates.map(m => m.fb || m.rgb).filter(Boolean);
+  self.postMessage({ type: 'display', updates }, transfers);
+}
+
+function queueDisplay(update) {
+  const key = update.type + (update.pin ?? '');
+  display.delete(key);
+  display.set(key, update);
+  if (frameTimer === null) frameTimer = setTimeout(flushDisplay, 16);
+}
+
 self.onSimStdout = function (text, isStderr) {
   self.postMessage({ type: 'stdout', text, isStderr: !!isStderr });
 };
 
 self.onSimOled = function (fbBytes, power, invert, rot180, contrast) {
-  self.postMessage(
-    { type: 'oled', fb: fbBytes.buffer, power, invert, rot180, contrast },
-    [fbBytes.buffer],
-  );
+  queueDisplay({ type: 'oled', fb: fbBytes.buffer, power, invert, rot180, contrast });
 };
 
 self.onSimGpio = function (pin, val) {
-  self.postMessage({ type: 'gpio', pin, val });
+  queueDisplay({ type: 'gpio', pin, val });
 };
 
 self.onSimGpioMode = function (pin, mode, val) {
+  flushDisplay();
   self.postMessage({ type: 'gpio_mode', pin, mode, val });
 };
 
 self.onSimPwm = function (pin, active, duty, hz) {
-  self.postMessage({ type: 'pwm', pin, active, duty, hz });
+  queueDisplay({ type: 'pwm', pin, active, duty, hz });
 };
 
 self.onSimTone = function (pin, active, hz) {
+  flushDisplay();
   self.postMessage({ type: 'tone', pin, active, hz });
 };
 
 self.onSimNeopixel = function (pin, count, rgbBytes) {
-  self.postMessage(
-    { type: 'neopixel', pin, count, rgb: rgbBytes.buffer },
-    rgbBytes.buffer && rgbBytes.byteLength ? [rgbBytes.buffer] : [],
-  );
+  queueDisplay({ type: 'neopixel', pin, count, rgb: rgbBytes.buffer });
 };
 
 self.onSimMem = function (used, peak) {
-  self.postMessage({ type: 'mem', used, peak });
+  queueDisplay({ type: 'mem', used, peak });
 };
 
 async function ensureSim(board) {
@@ -132,8 +149,10 @@ self.onmessage = async function (ev) {
       } finally {
         m._free(ptr);
       }
+      flushDisplay();
       self.postMessage({ type: 'done', exitCode });
     } catch (err) {
+      flushDisplay();
       self.postMessage({ type: 'error', message: String(err && err.message ? err.message : err) });
     }
   }
